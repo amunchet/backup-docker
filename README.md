@@ -119,7 +119,7 @@ It works through these steps, and stops with an explanation if something is wron
 | 1. Python | Makes `backup-docker/venv`, a private Python environment for the service. |
 | 2. Settings | If `backup-docker/.env` works, shows it and asks whether to keep it. Otherwise it asks the [setup questions](#a1-run-setup). Then it checks that you can read and write the folder. |
 | 3. Packages | Installs the service's Python packages into the venv. |
-| 4. Service | Writes `/etc/systemd/system/dropbox-backup.service`, enables and starts it, and waits until it has connected to Dropbox. |
+| 4. Service | Writes `/etc/systemd/system/dropbox-backup.service`, enables and starts it, and waits for its first log line, which says whether it reached Dropbox. If its first pass failed, e.g. because the network isn't up yet, it says so; the service keeps trying. |
 
 It ends like this:
 

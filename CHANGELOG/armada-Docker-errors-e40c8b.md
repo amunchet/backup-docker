@@ -21,3 +21,10 @@ A full Dropbox, or uploads Dropbox refuses, now fail the backup pass. They end i
 - **Now, refused credentials (`AuthError`):** the pass stops at once, and `main.py` exits with the setup hint.
 - **Unchanged:** other per-file errors, e.g. a name Dropbox won't save such as `desktop.ini`, still only skip that file, because a restart wouldn't fix them.
 - **Testing and docs:** tests cover each case, and each fails with its behavior removed. The README's `insufficient_space` row says what now happens.
+
+## 2026-11-28 11:53 CST
+`./setup.py service` now says when the service's first pass failed, instead of only "is running". This fixes a finding from the PR #4 review.
+- **Before:** if Dropbox couldn't be reached when the service was installed, e.g. the network wasn't up yet, the error line in the log excerpt was easy to miss under "is running".
+- **Now:** it says the first pass failed and the service keeps trying.
+- **Refusals:** setup also counts a "refused the saved settings" line as "didn't start" even while systemd still says active. The next change logs that refusal just before exiting, so setup can read it before systemd notices.
+- **Testing and docs:** tests cover both, and each fails with its behavior removed. The README's description of step 4 matches.

@@ -374,10 +374,15 @@ WantedBy=multi-user.target
         if state != "active" or "[DROPBOX-BACKUP" in log:
             break
     print("".join(f"  | {line}\n" for line in log.splitlines()[-12:]))
-    if state != "active":
+    # It logs a refusal just before it exits, so the log can say so while systemd still says active.
+    if state != "active" or "refused the saved settings" in log:
         sys.exit(f"{name} didn't start, and the log above says why. Fix that, then run ./setup.py service{here} again.")
     as_root = "sudo " if sudo else ""
-    print(f"{name} is running. It starts by itself at boot.\n")
+    if "pass failed, trying again" in log:  # e.g. the network isn't up yet, which it waits out
+        print(f"{name} is running, but its first pass failed, and the log above says why. It keeps trying, "
+              "and starts by itself at boot.\n")
+    else:
+        print(f"{name} is running. It starts by itself at boot.\n")
     print(f"  See what it's doing:  {as_root}journalctl -u {name} -f")
     print(f"  Is it running?        {as_root}systemctl status {name}")
     print(f"  Apply an edited .env: {as_root}systemctl restart {name}")

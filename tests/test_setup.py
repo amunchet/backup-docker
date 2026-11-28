@@ -349,6 +349,26 @@ def test_service_that_does_not_start_shows_why(system, tmp_path, monkeypatch, ca
     assert "  | Dropbox refused the saved settings" in capsys.readouterr().out
 
 
+def test_service_refused_by_dropbox_did_not_start_while_systemd_still_says_active(system, tmp_path, monkeypatch):
+    """It logs the refusal just before it exits, so setup can read the log before systemd has noticed."""
+    working_env(tmp_path / "backup-docker", tmp_path / "data")
+    answer(monkeypatch, "y")
+    system.log = "[DROPBOX-BACKUP ERROR] ... Dropbox refused the saved settings: AuthError\n"
+    with pytest.raises(SystemExit) as exit:
+        setup.setup_service(setup.BACKUP_DIR)
+    assert "didn't start" in exit.value.code
+
+
+def test_service_whose_first_pass_failed_says_so(system, tmp_path, monkeypatch, capsys):
+    """E.g. the network isn't up yet. It keeps trying, but "is running" alone would hide that."""
+    working_env(tmp_path / "backup-docker", tmp_path / "data")
+    answer(monkeypatch, "y")
+    system.log = "[DROPBOX-BACKUP ERROR] ... BACKUP pass failed, trying again in 60s: Failed to resolve 'api.dropboxapi.com'\n"
+    setup.setup_service(setup.BACKUP_DIR)
+    out = capsys.readouterr().out
+    assert "  | [DROPBOX-BACKUP ERROR]" in out and "is running, but its first pass failed" in out
+
+
 @pytest.mark.parametrize("situation, message", [
     ("no systemd", "systemd isn't running"),
     ("running in Docker", "also running in Docker"),
