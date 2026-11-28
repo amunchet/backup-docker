@@ -119,14 +119,27 @@ def dropbox_path(answer):
     return (answer if answer.startswith(("/", "ns:")) else "/" + answer).rstrip("/")
 
 
+def mcp_folders(folder):
+    """The folders in the MCP server's comma-separated DROPBOX_FOLDER (none for all of Dropbox)."""
+    return [f for f in (dropbox_path(f) for f in folder.split(",")) if f]
+
+
 def in_folder(folder, path):
     """
-    The Dropbox path of writable `path`, or None if it can't be inside `folder`, the MCP server's
-    DROPBOX_FOLDER ('' for all of Dropbox). Inside a folder, it's given from it (/Outbox) or in full.
+    The Dropbox path of writable `path`, or None if it can't be inside the MCP server's DROPBOX_FOLDER
+    `folder` ('' for all of Dropbox). It's given in full, or as clients see it: from the folder (/Outbox),
+    or with several folders, from the one it's in by its name (/Drawings/Outbox).
     """
-    if not folder or (path.lower().rstrip("/") + "/").startswith(folder.lower() + "/"):
+    folders = mcp_folders(folder)
+    if not folders or any((path.lower().rstrip("/") + "/").startswith(f.lower() + "/") for f in folders):
         return path
-    return f"{folder}/{path.strip('/')}".rstrip("/") if path.startswith("/") else None
+    if not path.startswith("/"):
+        return None
+    if len(folders) == 1:
+        return f"{folders[0]}/{path.strip('/')}".rstrip("/")
+    name, _, rest = path.strip("/").partition("/")
+    found = [f for f in folders if f.rsplit("/", 1)[-1].lower() == name.lower()]
+    return f"{found[0]}/{rest}".rstrip("/") if found else None
 
 
 def folder_problem(token, path, team_root=None):
@@ -392,11 +405,15 @@ def setup_mcp():
     print("Dropbox MCP setup. Press Enter to keep the value in brackets.\n")
     ask_app(env)
 
-    print("\nMCP clients can read all of Dropbox, or only one folder, which is then their top level.")
-    print("Use paths like /Projects, or ns:<id>/path for team folders and shared folders that aren't")
-    print("in your Dropbox (./setup.py shared lists them). Enter / for all of Dropbox.")
-    env["DROPBOX_FOLDER"] = dropbox_path(ask("Folder MCP clients can read", env.get("DROPBOX_FOLDER") or "/"))
-    where = f"paths inside {env['DROPBOX_FOLDER']}, like /Outbox" if env["DROPBOX_FOLDER"] else "the same kind of paths"
+    print("\nMCP clients can read all of Dropbox, or only some folders. One folder is then their top level;")
+    print("several are each at the top by name. Use paths like /Projects, or ns:<id>/path for team folders")
+    print("and shared folders that aren't in your Dropbox (./setup.py shared lists them). Enter / for all of Dropbox.")
+    answer = ask("Folders MCP clients can read, comma-separated", env.get("DROPBOX_FOLDER") or "/")
+    env["DROPBOX_FOLDER"] = ",".join(mcp_folders(answer))
+    folders = mcp_folders(env["DROPBOX_FOLDER"])
+    where = (f"paths inside {folders[0]}, like /Outbox" if len(folders) == 1 else
+             f"paths inside them by name, like /{folders[0].rsplit('/', 1)[-1]}/Outbox" if folders else
+             "the same kind of paths")
     print(f"\nThey can write only inside the folders you list here. Use {where}. Enter - for none.")
     was_writable = bool(env.get("WRITABLE_PATHS"))
     while True:
@@ -424,13 +441,13 @@ def setup_mcp():
 
     team_root = account["root_info"]["root_namespace_id"] if team == "y" else None
     while env["DROPBOX_FOLDER"]:
-        problem = folder_problem(token, env["DROPBOX_FOLDER"])
-        if not problem:
-            print(f"  Found {env['DROPBOX_FOLDER']} in Dropbox.")
+        problems = [(f, folder_problem(token, f)) for f in mcp_folders(env["DROPBOX_FOLDER"])]
+        for folder, problem in problems:
+            print(f"  {folder} doesn't work: {problem}" if problem else f"  Found {folder} in Dropbox.")
+        if not any(problem for _, problem in problems):
             break
-        print(f"  {env['DROPBOX_FOLDER']} doesn't work: {problem}")
-        env["DROPBOX_FOLDER"] = dropbox_path(ask("Folder MCP clients can read (/ for all of Dropbox)",
-                                                 env["DROPBOX_FOLDER"]))
+        answer = ask("Folders MCP clients can read, comma-separated (/ for all of Dropbox)", env["DROPBOX_FOLDER"])
+        env["DROPBOX_FOLDER"] = ",".join(mcp_folders(answer))
     for path in filter(None, env["WRITABLE_PATHS"].split(",")):
         full = in_folder(env["DROPBOX_FOLDER"], path)
         problem = folder_problem(token, full, team_root) if full else f"isn't inside {env['DROPBOX_FOLDER']}"
@@ -449,9 +466,14 @@ def setup_mcp():
     print(f"   {host} {{\n   \tauth0 {{\n   \t\tmcp\n   \t\trequire mcp:dropbox\n   \t}}\n"
           f"   \treverse_proxy dropbox-mcp:8000\n   }}\n")
     print(f"2. Start the server, from {os.path.relpath(MCP_DIR)}:  docker compose up -d --build\n")
-    print(f"3. In Auth0, give users the permissions mcp:dropbox (to use it){write_note},")
+    # Each folder needs its own permission, named after it (see FOLDER_PERMISSION in dropbox-mcp's README).
+    prefix = env.get("FOLDER_PERMISSION") or "dropbox:folder"
+    folder_perms = [f"{prefix}:{f.rsplit('/', 1)[-1].replace(' ', '_')}" for f in mcp_folders(env["DROPBOX_FOLDER"])]
+    folder_note = f", one of {', '.join(folder_perms)} for each folder they may read ({prefix}:* for all)" if folder_perms else ""
+    print(f"3. In Auth0, give users the permissions mcp:dropbox (to use it){folder_note}{write_note},")
     print("   or mint a token for a client, in the caddy-auth0 folder:")
-    extra = f" -p mcp:dropbox,{env['WRITE_PERMISSION']}" if env["WRITABLE_PATHS"] else ""
+    perms = ["mcp:dropbox"] + folder_perms + ([env["WRITE_PERMISSION"]] if env["WRITABLE_PATHS"] else [])
+    extra = f" -p {','.join(perms)}" if len(perms) > 1 else ""
     print(f"   ./mcp-token {host} <client name>{extra}\n")
     print(f"4. Point MCP clients at https://{host}/mcp")
 
@@ -473,14 +495,14 @@ def check(folder):
     ok = True
     if is_mcp:
         team_root = account["root_info"]["root_namespace_id"] if env.get("DROPBOX_TEAM_SPACE") == "true" else None
-        readable = env.get("DROPBOX_FOLDER", "").rstrip("/")  # as the server reads it
-        if readable:
-            problem = folder_problem(token, readable, team_root)
-            print(f"  Folder clients can read {readable}: {problem or 'OK'}")
-            ok = not problem
+        readable = env.get("DROPBOX_FOLDER", "")
+        for folder in mcp_folders(readable):
+            problem = folder_problem(token, folder, team_root)
+            print(f"  Folder clients can read {folder}: {problem or 'OK'}")
+            ok = ok and not problem
         for path in filter(None, env.get("WRITABLE_PATHS", "").split(",")):
             full = in_folder(readable, path)
-            problem = folder_problem(token, full, team_root) if full else f"isn't inside {readable}"
+            problem = folder_problem(token, full, team_root) if full else f"isn't inside {', '.join(mcp_folders(readable))}"
             print(f"  Writable {path}: {'OK' if not problem or 'not_folder' in problem else problem}")
             ok = ok and bool(full)  # the server refuses to work with one outside its folder
         if not env.get("WRITABLE_PATHS"):

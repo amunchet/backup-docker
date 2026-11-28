@@ -327,7 +327,7 @@ dropbox-mcp is an MCP server (Streamable HTTP, at `/mcp`) that gives clients suc
 | `search` | Search file and folder names and contents, optionally under one folder |
 | `get_metadata` | Details of one file or folder |
 | `read_file` | A file's text, or the image itself for images, or base64 for anything else. Files over `MAX_READ_BYTES` are read in pieces, any size. |
-| `list_shared_folders` | Every shared folder the account can reach, including ones not added to it. Not offered when clients can read only one folder. |
+| `list_shared_folders` | Every shared folder the account can reach, including ones not added to it. Not offered when clients can read only some folders. |
 | `write_file` | Create a file, or replace one with `overwrite`, inside a writable folder. The only tool that changes anything. |
 
 The server has no login of its own. caddy-auth0 sits in front of it: it checks each caller's token and passes on who they are and their Auth0 permissions. Every caller sees the same Dropbox account, the one you link in setup. Auth0 decides who may use the server, not whose Dropbox it opens.
@@ -345,8 +345,8 @@ Follow [its README](https://github.com/amunchet/caddy-auth0) until its demo site
 | Question | What to answer |
 | --- | --- |
 | Dropbox app key, app secret | From the app's **Settings** tab. If Part A is set up, its values are offered. |
-| Folder MCP clients can read | `/` for all of Dropbox. Or the one folder they may read, which becomes their top level: a path like `/Projects`, or `ns:<id>/path` for a team folder or a shared folder that isn't in your Dropbox (`./setup.py shared` lists the ids). |
-| Writable folders | Usually `-`, meaning none. Otherwise, the folders MCP clients may write to, comma-separated, and inside the folder above if you gave one, from it (`/Outbox`) or in full (`ns:<id>/Outbox`). See [Reading and writing](#reading-and-writing). |
+| Folders MCP clients can read | `/` for all of Dropbox. Or the folders they may read, comma-separated: paths like `/Projects`, or `ns:<id>/path` for a team folder or a shared folder that isn't in your Dropbox (`./setup.py shared` lists the ids). One folder becomes their top level; several each appear at the top by name. |
+| Writable folders | Usually `-`, meaning none. Otherwise, the folders MCP clients may write to, comma-separated, and inside the folders above if you gave any: as clients see them (`/Outbox` with one folder, `/Drawings/Outbox` with several) or in full (`ns:<id>/Drawings/Outbox`). See [Reading and writing](#reading-and-writing). |
 | Auth0 permission to write | Asked only if something is writable. `dropbox:write` is fine. |
 | Dropbox Business team folders at the top level? | Asked only when clients can read all of Dropbox. `y` only for a Dropbox Business account whose team folders should be browsable from the top. |
 | *Link Dropbox* | As in Part A. The link only gets write access if you listed writable folders. |
@@ -378,13 +378,18 @@ The server publishes no ports, so Caddy is the only way in. That's also why it r
 
 ### B4. Give access
 
-Callers need the `mcp:dropbox` permission to use the server at all. To write, they also need `dropbox:write` (`WRITE_PERMISSION`). Either:
+Callers need the `mcp:dropbox` permission to use the server at all. To write, they also need `dropbox:write` (`WRITE_PERMISSION`).
 
-- **People via Auth0:** in Auth0, under *Applications → APIs → your API → Permissions*, add `mcp:dropbox` and, if needed, `dropbox:write`. Grant them to users or roles under *User Management*.
+With `DROPBOX_FOLDER` set, each folder also needs its own permission, `dropbox:folder:<folder name>` (`FOLDER_PERMISSION`), or `dropbox:folder:*` for all of them. The name is the folder's own name, the last part of its path: `dropbox:folder:Projects` for `/Work/Projects`, and `dropbox:folder:Team_Docs` for `ns:<id>/Team Docs`, with spaces written as `_` and case ignored. A caller without one sees no folders at all, so give every token the folders it needs. Folders a caller wasn't given don't show up anywhere for them, and they can't be read or written. Setup prints the permissions for your folders.
+
+Either:
+
+- **People via Auth0:** in Auth0, under *Applications → APIs → your API → Permissions*, add `mcp:dropbox`, the folder permissions and, if needed, `dropbox:write`. Grant them to users or roles under *User Management*.
 - **A token for one client** (a script, or a LibreChat instance): in the caddy-auth0 folder, run
   ```sh
-  ./mcp-token dropbox-mcp librechat                                # read-only
-  ./mcp-token dropbox-mcp librechat -p mcp:dropbox,dropbox:write   # can also write
+  ./mcp-token dropbox-mcp librechat                                                 # all of Dropbox, read-only
+  ./mcp-token dropbox-mcp librechat -p mcp:dropbox,dropbox:folder:Projects          # just /Projects
+  ./mcp-token dropbox-mcp librechat -p mcp:dropbox,dropbox:folder:*,dropbox:write   # every folder, can also write
   ```
   It prints a token that's valid for 90 days.
 
@@ -408,8 +413,10 @@ To have each LibreChat user connect as themselves instead, see "Connecting Libre
 
 - **Paths** look like `/Folder/file.txt`, and `""` is the top of your Dropbox. A team folder, or a shared folder that isn't added to your Dropbox, is `ns:<id>/...`; `list_shared_folders` and `./setup.py shared` show the ids. With team folders at the top level (`DROPBOX_TEAM_SPACE=true`), paths start at the team's root, and your own files are under `/<your name>`.
 - **One folder only** (`DROPBOX_FOLDER`): clients see that folder as `""` and can't reach anything outside it. `ns:` and `id:` paths are refused, `list_shared_folders` isn't offered, and `WRITABLE_PATHS` are inside the folder, given from it (`/Outbox`) or in full (`ns:2345678901/Drawings/Outbox`). Clients see them from it. With `ns:2345678901/Drawings`, for example, `/2024/plan.pdf` is `Drawings/2024/plan.pdf` in that team folder.
+- **Several folders** (`DROPBOX_FOLDER=/Work/Projects,ns:2345678901/Drawings`): each is at the top by its own name, so `""` lists `/Projects` and `/Drawings`, and `/Drawings/2024/plan.pdf` is `Drawings/2024/plan.pdf` in that team folder. A recursive listing or a search from `""` covers all of them. Nothing outside them can be reached, as with one folder, and two folders can't share a name. `WRITABLE_PATHS` are given as clients see them (`/Drawings/Outbox`) or in full.
 - **Everything is read-only** except inside `WRITABLE_PATHS`. Matching ignores case, as Dropbox does, and paths with `..` are refused.
 - **A folder has two forms.** A shared folder added to your Dropbox can be written to by its path (`/Team Docs`) only if that form is listed, and by its `ns:` form only if that form is listed.
+- **Each caller sees only its folders.** With `DROPBOX_FOLDER` set, a caller reaches only the folders its `dropbox:folder:<name>` permissions name ([B4](#b4-give-access)). `""` lists just those, `account_info` shows just those and their writable paths, and other folders are refused as if they weren't there.
 - **A write needs both** a writable path and the caller's `dropbox:write` permission. Caddy can't tell reads from writes, because every MCP call is a `POST /mcp`, so the server checks the permission itself.
 - **Big files are read in pieces.** A file over `MAX_READ_BYTES` (10 MiB by default, shown by `account_info`) comes back as its first piece, with `size`, `next_offset` and `more`. Calling `read_file` again with `offset` set to `next_offset` returns the next piece, until `more` is false. Dropbox sends only the asked-for bytes, so a file of any size works and the server never holds more than one piece. `offset` and `length` also read just part of any file, e.g. the end of a log. Text pieces never split a character.
 - **Big files go up in pieces.** One `write_file` call carries at most `MAX_WRITE_BYTES` (100 MiB by default, shown by `account_info`), so a file of several GB is written in a series of calls with the same path: the first with `more=true` returns an `upload_id`, each next one passes that `upload_id`, the `offset` the previous call returned and `more=true`, and the last one passes `more=false`, which saves the file. The pieces wait at Dropbox (for up to 7 days, and up to 350 GB in all), so a server restart in the middle doesn't lose them. A wrong `offset` gets Dropbox's *incorrect_offset* error, which names the right one. Uploads this size are for scripts and programs. A chat model can't type out gigabytes of base64.
@@ -420,9 +427,10 @@ To have each LibreChat user connect as themselves instead, see "Connecting Libre
 | Setting | Meaning | Default |
 | --- | --- | --- |
 | `APP_KEY`, `APP_SECRET`, `DROPBOX_REFRESH_TOKEN` | As in Part A | (setup) |
-| `DROPBOX_FOLDER` | The only folder clients can read: `/path`, or `ns:<id>/path` in a team folder or shared folder. Empty for all of Dropbox. | all of Dropbox |
-| `WRITABLE_PATHS` | Comma-separated folders or files clients may write to, inside `DROPBOX_FOLDER` if it's set (from it, or in full) | none |
+| `DROPBOX_FOLDER` | The only folders clients can read, comma-separated: `/path`, or `ns:<id>/path` in a team folder or shared folder. Empty for all of Dropbox. | all of Dropbox |
+| `WRITABLE_PATHS` | Comma-separated folders or files clients may write to, inside `DROPBOX_FOLDER`'s folders if it's set (as clients see them, or in full) | none |
 | `WRITE_PERMISSION` | Auth0 permission needed to write | `dropbox:write` |
+| `FOLDER_PERMISSION` | With `DROPBOX_FOLDER` set, the start of the Auth0 permission each folder needs: `<this>:<folder name>`, or `<this>:*` for all | `dropbox:folder` |
 | `DROPBOX_TEAM_SPACE` | `true` to browse from a Dropbox Business team's root | `false` |
 | `MAX_READ_BYTES` | Most bytes one `read_file` call returns; bigger files are read in pieces | `10485760` (10 MB) |
 | `LIST_LIMIT` | Most entries `list_folder` returns | `2000` |

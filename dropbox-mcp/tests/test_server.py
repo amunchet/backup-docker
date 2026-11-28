@@ -127,31 +127,32 @@ def test_ns_clients_are_rooted_at_their_folder(monkeypatch):
 def test_with_one_folder_it_is_the_top_level(dbx, monkeypatch, folder, namespace, inner):
     monkeypatch.setattr(server, "DROPBOX_FOLDER", folder)
     monkeypatch.setattr(server, "WRITABLE_PATHS", ["/Outbox"])
+    me = ctx("dropbox:write", "dropbox:folder:" + folder.rsplit("/", 1)[-1])
     client = dbx.at[namespace] if namespace else dbx
     client.files_list_folder.return_value = ListFolderResult(
         entries=[FolderMetadata(name="Outbox", id="id:o", path_display=f"{inner}/Outbox", path_lower=f"{inner}/outbox".lower()),
                  file_md(f"{inner}/Outbox/a.txt")], cursor="c", has_more=False)
 
-    outbox, a = server.list_folder("", recursive=True)["entries"]
+    outbox, a = server.list_folder("", recursive=True, ctx=me)["entries"]
 
     client.files_list_folder.assert_called_once_with(inner, recursive=True, limit=2000)
     assert (outbox["path"], a["path"], a["writable"]) == ("/Outbox", "/Outbox/a.txt", True)
 
     client.files_download.return_value = (file_md(f"{inner}/Outbox/a.txt"), SimpleNamespace(content=b"hi"))
-    assert server.read_file("/Outbox/a.txt") == "hi"
+    assert server.read_file("/Outbox/a.txt", ctx=me) == "hi"
     client.files_download.assert_called_once_with(f"{inner}/Outbox/a.txt")
 
     client.files_search_v2.return_value = SimpleNamespace(
         matches=[SimpleNamespace(metadata=SimpleNamespace(get_metadata=lambda: file_md(f"{inner}/Outbox/a.txt")))])
-    assert [found["path"] for found in server.search("a")] == ["/Outbox/a.txt"]
+    assert [found["path"] for found in server.search("a", ctx=me)] == ["/Outbox/a.txt"]
     assert client.files_search_v2.call_args.kwargs["options"].path == (inner or None)  # None: all of ns:42
 
     client.files_upload.return_value = file_md(f"{inner}/Outbox/b.txt")
-    assert server.write_file("/Outbox/b.txt", "hi", ctx("dropbox:write"))["path"] == "/Outbox/b.txt"
+    assert server.write_file("/Outbox/b.txt", "hi", me)["path"] == "/Outbox/b.txt"
     assert client.files_upload.call_args.args == (b"hi", f"{inner}/Outbox/b.txt")
     if namespace:
         assert not dbx.mock_calls  # nothing went to the client rooted at your own folder
-    assert server.account_info(ctx())["folder"] == folder
+    assert server.account_info(me)["folder"] == folder
 
 
 def test_with_one_folder_the_folder_itself_is_the_top(monkeypatch):
@@ -165,11 +166,12 @@ def test_with_one_folder_the_folder_itself_is_the_top(monkeypatch):
 def test_with_one_folder_nothing_outside_it_can_be_reached(dbx, monkeypatch, path):
     monkeypatch.setattr(server, "DROPBOX_FOLDER", "ns:42/Drawings")
     monkeypatch.setattr(server, "WRITABLE_PATHS", ["ns:42/Drawings"])  # all of it
-    for tool in (server.list_folder, server.get_metadata, server.read_file, lambda p: server.search("a", p)):
+    me = ctx("dropbox:write", "dropbox:folder:drawings")
+    for tool in (server.list_folder, server.get_metadata, server.read_file, lambda p, ctx: server.search("a", p, ctx=ctx)):
         with pytest.raises(ToolError, match="inside this server's folder"):
-            tool(path)
+            tool(path, ctx=me)
     with pytest.raises(ToolError):
-        server.write_file(path, "hi", ctx("dropbox:write"))
+        server.write_file(path, "hi", me)
     assert not dbx.mock_calls and not dbx.at["42"].mock_calls
 
 
@@ -177,13 +179,14 @@ def test_with_one_folder_writable_paths_may_be_given_in_full(dbx, monkeypatch):
     """With the folder ns:42, clients see ns:42/ai, and write to it, as /ai."""
     monkeypatch.setattr(server, "DROPBOX_FOLDER", "ns:42")
     monkeypatch.setattr(server, "WRITABLE_PATHS", ["ns:42/ai", "/Outbox"])
+    me = ctx("dropbox:write", "dropbox:folder:ns:42")
     dbx.at["42"].files_upload.return_value = file_md("/ai/test.txt")
 
-    assert server.write_file("/ai/test.txt", "hi", ctx("dropbox:write"))["writable"] is True
+    assert server.write_file("/ai/test.txt", "hi", me)["writable"] is True
     assert dbx.at["42"].files_upload.call_args.args == (b"hi", "/ai/test.txt")
-    assert server.account_info(ctx())["writable_paths"] == ["/ai", "/Outbox"]
+    assert server.account_info(me)["writable_paths"] == ["/ai", "/Outbox"]
     with pytest.raises(ToolError, match=r"Writable paths: /ai, /Outbox\.$"):
-        server.write_file("/notes.txt", "hi", ctx("dropbox:write"))
+        server.write_file("/notes.txt", "hi", me)
 
     monkeypatch.setattr(server, "WRITABLE_PATHS", ["ns:42/"])  # all of it
     assert server.writable_paths() == [""] and server.is_writable("/any/file.txt")
@@ -203,6 +206,119 @@ def test_with_one_folder_other_folders_are_not_listed(monkeypatch):
     finally:
         monkeypatch.delenv("DROPBOX_FOLDER")
         importlib.reload(server)
+
+
+def test_with_several_folders_each_is_at_the_top_by_its_name(dbx, monkeypatch):
+    monkeypatch.setattr(server, "DROPBOX_FOLDER", "/Work/Projects, ns:42/Drawings/")
+    monkeypatch.setattr(server, "WRITABLE_PATHS", ["ns:42/Drawings/Outbox"])
+    me = ctx("dropbox:write", "dropbox:folder:*")
+    drawings = dbx.at["42"]
+
+    assert server.list_folder("", ctx=me)["entries"] == [
+        {"name": "Projects", "path": "/Projects", "type": "folder", "writable": False},
+        {"name": "Drawings", "path": "/Drawings", "type": "folder", "writable": False}]
+
+    drawings.files_list_folder.return_value = ListFolderResult(
+        entries=[file_md("/Drawings/Outbox/a.txt")], cursor="c", has_more=False)
+    [a] = server.list_folder("/drawings/Outbox", ctx=me)["entries"]
+    drawings.files_list_folder.assert_called_once_with("/Drawings/Outbox", recursive=False, limit=2000)
+    assert (a["path"], a["writable"]) == ("/Drawings/Outbox/a.txt", True)
+
+    dbx.files_download.return_value = (file_md("/Work/Projects/plan.txt"), SimpleNamespace(content=b"hi"))
+    assert server.read_file("/Projects/plan.txt", ctx=me) == "hi"
+    dbx.files_download.assert_called_once_with("/Work/Projects/plan.txt")
+
+    dbx.files_list_folder.return_value = ListFolderResult(
+        entries=[file_md("/Work/Projects/plan.txt")], cursor="c", has_more=False)
+    assert [e["path"] for e in server.list_folder("", recursive=True, ctx=me)["entries"]] == [
+        "/Projects/plan.txt", "/Drawings/Outbox/a.txt"]
+
+    for client, path in ((dbx, "/Work/Projects/plan.txt"), (drawings, "/Drawings/plan.pdf")):
+        client.files_search_v2.return_value = SimpleNamespace(
+            matches=[SimpleNamespace(metadata=SimpleNamespace(get_metadata=lambda path=path: file_md(path)))])
+    assert [found["path"] for found in server.search("plan", ctx=me)] == ["/Projects/plan.txt", "/Drawings/plan.pdf"]
+
+    drawings.files_upload.return_value = file_md("/Drawings/Outbox/b.txt")
+    assert server.write_file("/Drawings/Outbox/b.txt", "hi", me)["path"] == "/Drawings/Outbox/b.txt"
+    assert drawings.files_upload.call_args.args == (b"hi", "/Drawings/Outbox/b.txt")
+    info = server.account_info(me)
+    assert info["folders"] == {"/Projects": "/Work/Projects", "/Drawings": "ns:42/Drawings"}
+    assert info["writable_paths"] == ["/Drawings/Outbox"]
+
+
+@pytest.mark.parametrize("path", ["", "/Work/Projects/plan.txt", "/Other", "ns:42/Drawings/a.txt", "id:abc"])
+def test_with_several_folders_nothing_outside_them_can_be_reached(dbx, monkeypatch, path):
+    monkeypatch.setattr(server, "DROPBOX_FOLDER", "/Work/Projects,ns:42/Drawings")
+    me = ctx("dropbox:folder:Projects", "dropbox:folder:Drawings")
+    for tool in (server.get_metadata, server.read_file):
+        with pytest.raises(ToolError, match=r"inside the folders you may read \(/Projects, /Drawings\)"):
+            tool(path, ctx=me)
+    if path:
+        with pytest.raises(ToolError):
+            server.list_folder(path, ctx=me)
+    assert not dbx.mock_calls and not dbx.at["42"].mock_calls
+
+
+def test_with_several_folders_names_and_writable_paths_must_fit(dbx, monkeypatch):
+    monkeypatch.setattr(server, "DROPBOX_FOLDER", "/Work/Projects,ns:42/Drawings")
+    monkeypatch.setattr(server, "WRITABLE_PATHS", ["/Outbox"])  # in neither folder
+    with pytest.raises(ToolError, match="/Outbox isn't inside DROPBOX_FOLDER"):
+        server.account_info(ctx())
+    monkeypatch.setattr(server, "DROPBOX_FOLDER", "/Work/Projects,/Old/projects")
+    with pytest.raises(ToolError, match="two folders of the same name"):
+        server.folders()
+
+
+def test_with_several_folders_other_folders_are_not_listed(monkeypatch):
+    monkeypatch.setenv("DROPBOX_FOLDER", "/Projects,ns:42/Drawings")
+    try:
+        importlib.reload(server)
+        assert "list_shared_folders" not in {t.name for t in asyncio.run(server.mcp.list_tools())}
+        assert "Projects" not in server.mcp.instructions  # only callers granted a folder learn its name
+    finally:
+        monkeypatch.delenv("DROPBOX_FOLDER")
+        importlib.reload(server)
+
+
+def test_folder_permissions_choose_which_folders_a_caller_sees(dbx, monkeypatch):
+    monkeypatch.setattr(server, "DROPBOX_FOLDER", "/Work/Projects,ns:42/Team Docs")
+    monkeypatch.setattr(server, "WRITABLE_PATHS", ["/Projects/Outbox", "/Team Docs/Outbox"])
+    docs = ctx("dropbox:write", "dropbox:folder:team_docs")  # case-insensitive, spaces as '_'
+
+    assert [e["path"] for e in server.list_folder("", ctx=docs)["entries"]] == ["/Team Docs"]
+    info = server.account_info(docs)
+    assert (info["folders"], info["writable_paths"]) == ({"/Team Docs": "ns:42/Team Docs"}, ["/Team Docs/Outbox"])
+    dbx.at["42"].files_download.return_value = (file_md("/Team Docs/a.txt"), SimpleNamespace(content=b"hi"))
+    assert server.read_file("/Team Docs/a.txt", ctx=docs) == "hi"
+
+    with pytest.raises(ToolError, match=r"inside the folders you may read \(/Team Docs\)"):
+        server.read_file("/Projects/plan.txt", ctx=docs)
+    with pytest.raises(ToolError, match=r"inside the folders you may read"):
+        server.write_file("/Projects/Outbox/b.txt", "hi", docs)
+    with pytest.raises(ToolError, match=r"Writable paths: /Team Docs/Outbox\.$"):  # not the other folder's
+        server.write_file("/Projects/b.txt", "hi", docs)
+    dbx.at["42"].files_search_v2.return_value = SimpleNamespace(matches=[])
+    assert server.search("plan", ctx=docs) == [] and not dbx.files_search_v2.called
+    assert not dbx.files_download.called and not dbx.files_upload.called
+
+
+@pytest.mark.parametrize("folder", ["/Projects", "/Projects,ns:42/Drawings"])
+def test_without_folder_permissions_a_caller_sees_no_folders(dbx, monkeypatch, folder):
+    monkeypatch.setattr(server, "DROPBOX_FOLDER", folder)
+    monkeypatch.setattr(server, "WRITABLE_PATHS", ["/Projects" if "," in folder else "/Outbox"])
+    nobody = ctx("dropbox:write", "dropbox:folder:Other")
+    for tool in (server.get_metadata, server.read_file):
+        with pytest.raises(ToolError, match="You may read no folders here: that needs a 'dropbox:folder:<folder name>'"):
+            tool("/Projects/a.txt", ctx=nobody)
+    with pytest.raises(ToolError, match="no folders|Writable paths: none"):
+        server.write_file("/Projects/a.txt", "hi", nobody)
+    info = server.account_info(nobody)
+    assert (info["writable_paths"], info["caller_can_write"]) == ([], False)
+    if "," in folder:
+        assert info["folders"] == {} and server.list_folder("", ctx=nobody)["entries"] == []
+    else:
+        assert info["folder"] is None
+    assert not dbx.files_download.called and not dbx.files_upload.called and not dbx.at["42"].mock_calls
 
 
 def test_read_file_text_image_and_binary(dbx):
