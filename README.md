@@ -452,7 +452,7 @@ To have each LibreChat user connect as themselves instead, see "Connecting Libre
 | A shared or team folder's path gives *path/not_found* | If it isn't in your own folder, use its `ns:` path from `./setup.py shared`. |
 | Restored files belong to root | Docker runs as root. Use `chown`, or [run it as a systemd service](#a3-or-run-it-as-a-systemd-service), which runs as you. |
 | Changes to `post-download-hook.sh` have no effect | Rebuild: `docker compose up -d --build`. |
-| The logs say *Failed to upload ... insufficient_space* | Your Dropbox is full. Failed files are retried every pass. |
+| The logs say *Failed to upload ... insufficient_space* | Your Dropbox is full. Files that didn't fit are retried every pass. Until they fit, those passes count as failed, so after an hour it exits and is restarted. |
 | The logs say *pass failed, trying again* with *Failed to resolve 'api.dropboxapi.com'* or *Network is unreachable* | This machine can't reach Dropbox, e.g. its network or DNS is down. It keeps trying and catches up once Dropbox can be reached. If that takes over an hour, it exits with *passes have failed for 60 minutes* and is restarted. |
 | `docker compose up` for dropbox-mcp says *network caddy-auth0 ... could not be found* | Start caddy-auth0 first. |
 | `write_file` says *is read-only* | Add the folder to the writable folders with `./setup.py mcp`, then `docker compose up -d` in `dropbox-mcp`. Check whether you listed its `/path` or `ns:` form. |

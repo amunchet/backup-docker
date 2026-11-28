@@ -13,3 +13,11 @@ backup-docker now rides out network and DNS outages instead of restarting, and s
 - **Master before this change** survived failures mid-run, but still crashed at startup while the network or DNS was down, e.g. after a reboot. A Dropbox 5xx at startup exited as "Dropbox refused the saved settings". It also never restarted, however long its passes failed.
 - **Now:** each pass reaches Dropbox first, at startup too. A failed pass logs one line, with a traceback only for errors that aren't outages, and the next pass tries again. After an hour of failed passes, `main.py` exits, so Docker or systemd restarts it and the restart shows the trouble. The check also lets a backup pass with nothing to upload notice an outage, which it never did. Settings Dropbox refuses (`AuthError`, `BadInputError`) still stop it at once, now also mid-run. `--once` still fails straight away.
 - **Testing:** unit tests for each path, each checked to fail with its behavior removed. In Docker with no network, the new image ran 40 s with 0 restarts while the deployed-era image restarted 9 times. With the limit cut to 8 s it exited and was restarted once, and fake credentials stopped it at once with the setup hint.
+
+## 2026-11-28 11:50 CST
+A full Dropbox, or uploads Dropbox refuses, now fail the backup pass. They end in a restart instead of going unnoticed. This fixes a finding from the PR #4 review.
+- **Before:** every per-file upload error was logged, and the pass still counted as done. With Dropbox full, or a token missing the write permission, the failure clock never started and nothing restarted.
+- **Now, Dropbox full (`insufficient_space`):** the other files still try, since smaller ones may fit. The pass then fails after saving the checksums of what did upload, and `main.py` retries it and restarts after an hour.
+- **Now, refused credentials (`AuthError`):** the pass stops at once, and `main.py` exits with the setup hint.
+- **Unchanged:** other per-file errors, e.g. a name Dropbox won't save such as `desktop.ini`, still only skip that file, because a restart wouldn't fix them.
+- **Testing and docs:** tests cover each case, and each fails with its behavior removed. The README's `insufficient_space` row says what now happens.
