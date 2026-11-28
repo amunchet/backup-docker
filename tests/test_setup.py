@@ -189,6 +189,7 @@ def test_mcp_setup_can_limit_clients_to_several_folders(dropbox, tmp_path, monke
     assert (env["DROPBOX_FOLDER"], env["WRITABLE_PATHS"]) == ("ns:42/Sub,ns:42", "/sub")
     out = capsys.readouterr().out
     assert "/Outbox isn't inside ns:42/Sub,/Missing." in out
+    assert "-p mcp:dropbox,dropbox:folder:Sub,dropbox:folder:ns:42,dropbox:write" in out
     assert "Found ns:42/Sub in Dropbox." in out and "/Missing doesn't work: path/not_found/" in out
 
 

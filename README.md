@@ -378,13 +378,18 @@ The server publishes no ports, so Caddy is the only way in. That's also why it r
 
 ### B4. Give access
 
-Callers need the `mcp:dropbox` permission to use the server at all. To write, they also need `dropbox:write` (`WRITE_PERMISSION`). Either:
+Callers need the `mcp:dropbox` permission to use the server at all. To write, they also need `dropbox:write` (`WRITE_PERMISSION`).
 
-- **People via Auth0:** in Auth0, under *Applications → APIs → your API → Permissions*, add `mcp:dropbox` and, if needed, `dropbox:write`. Grant them to users or roles under *User Management*.
+With `DROPBOX_FOLDER` set, each folder also needs its own permission, `dropbox:folder:<folder name>` (`FOLDER_PERMISSION`), or `dropbox:folder:*` for all of them. The name is the folder's own name, the last part of its path: `dropbox:folder:Projects` for `/Work/Projects`, and `dropbox:folder:Team_Docs` for `ns:<id>/Team Docs`, with spaces written as `_` and case ignored. A caller without one sees no folders at all, so give every token the folders it needs. Folders a caller wasn't given don't show up anywhere for them, and they can't be read or written. Setup prints the permissions for your folders.
+
+Either:
+
+- **People via Auth0:** in Auth0, under *Applications → APIs → your API → Permissions*, add `mcp:dropbox`, the folder permissions and, if needed, `dropbox:write`. Grant them to users or roles under *User Management*.
 - **A token for one client** (a script, or a LibreChat instance): in the caddy-auth0 folder, run
   ```sh
-  ./mcp-token dropbox-mcp librechat                                # read-only
-  ./mcp-token dropbox-mcp librechat -p mcp:dropbox,dropbox:write   # can also write
+  ./mcp-token dropbox-mcp librechat                                                 # all of Dropbox, read-only
+  ./mcp-token dropbox-mcp librechat -p mcp:dropbox,dropbox:folder:Projects          # just /Projects
+  ./mcp-token dropbox-mcp librechat -p mcp:dropbox,dropbox:folder:*,dropbox:write   # every folder, can also write
   ```
   It prints a token that's valid for 90 days.
 
@@ -411,6 +416,7 @@ To have each LibreChat user connect as themselves instead, see "Connecting Libre
 - **Several folders** (`DROPBOX_FOLDER=/Work/Projects,ns:2345678901/Drawings`): each is at the top by its own name, so `""` lists `/Projects` and `/Drawings`, and `/Drawings/2024/plan.pdf` is `Drawings/2024/plan.pdf` in that team folder. A recursive listing or a search from `""` covers all of them. Nothing outside them can be reached, as with one folder, and two folders can't share a name. `WRITABLE_PATHS` are given as clients see them (`/Drawings/Outbox`) or in full.
 - **Everything is read-only** except inside `WRITABLE_PATHS`. Matching ignores case, as Dropbox does, and paths with `..` are refused.
 - **A folder has two forms.** A shared folder added to your Dropbox can be written to by its path (`/Team Docs`) only if that form is listed, and by its `ns:` form only if that form is listed.
+- **Each caller sees only its folders.** With `DROPBOX_FOLDER` set, a caller reaches only the folders its `dropbox:folder:<name>` permissions name ([B4](#b4-give-access)). `""` lists just those, `account_info` shows just those and their writable paths, and other folders are refused as if they weren't there.
 - **A write needs both** a writable path and the caller's `dropbox:write` permission. Caddy can't tell reads from writes, because every MCP call is a `POST /mcp`, so the server checks the permission itself.
 - **Big files are read in pieces.** A file over `MAX_READ_BYTES` (10 MiB by default, shown by `account_info`) comes back as its first piece, with `size`, `next_offset` and `more`. Calling `read_file` again with `offset` set to `next_offset` returns the next piece, until `more` is false. Dropbox sends only the asked-for bytes, so a file of any size works and the server never holds more than one piece. `offset` and `length` also read just part of any file, e.g. the end of a log. Text pieces never split a character.
 - **Big files go up in pieces.** One `write_file` call carries at most `MAX_WRITE_BYTES` (100 MiB by default, shown by `account_info`), so a file of several GB is written in a series of calls with the same path: the first with `more=true` returns an `upload_id`, each next one passes that `upload_id`, the `offset` the previous call returned and `more=true`, and the last one passes `more=false`, which saves the file. The pieces wait at Dropbox (for up to 7 days, and up to 350 GB in all), so a server restart in the middle doesn't lose them. A wrong `offset` gets Dropbox's *incorrect_offset* error, which names the right one. Uploads this size are for scripts and programs. A chat model can't type out gigabytes of base64.
@@ -424,6 +430,7 @@ To have each LibreChat user connect as themselves instead, see "Connecting Libre
 | `DROPBOX_FOLDER` | The only folders clients can read, comma-separated: `/path`, or `ns:<id>/path` in a team folder or shared folder. Empty for all of Dropbox. | all of Dropbox |
 | `WRITABLE_PATHS` | Comma-separated folders or files clients may write to, inside `DROPBOX_FOLDER`'s folders if it's set (as clients see them, or in full) | none |
 | `WRITE_PERMISSION` | Auth0 permission needed to write | `dropbox:write` |
+| `FOLDER_PERMISSION` | With `DROPBOX_FOLDER` set, the start of the Auth0 permission each folder needs: `<this>:<folder name>`, or `<this>:*` for all | `dropbox:folder` |
 | `DROPBOX_TEAM_SPACE` | `true` to browse from a Dropbox Business team's root | `false` |
 | `MAX_READ_BYTES` | Most bytes one `read_file` call returns; bigger files are read in pieces | `10485760` (10 MB) |
 | `LIST_LIMIT` | Most entries `list_folder` returns | `2000` |

@@ -466,9 +466,14 @@ def setup_mcp():
     print(f"   {host} {{\n   \tauth0 {{\n   \t\tmcp\n   \t\trequire mcp:dropbox\n   \t}}\n"
           f"   \treverse_proxy dropbox-mcp:8000\n   }}\n")
     print(f"2. Start the server, from {os.path.relpath(MCP_DIR)}:  docker compose up -d --build\n")
-    print(f"3. In Auth0, give users the permissions mcp:dropbox (to use it){write_note},")
+    # Each folder needs its own permission, named after it (see FOLDER_PERMISSION in dropbox-mcp's README).
+    prefix = env.get("FOLDER_PERMISSION") or "dropbox:folder"
+    folder_perms = [f"{prefix}:{f.rsplit('/', 1)[-1].replace(' ', '_')}" for f in mcp_folders(env["DROPBOX_FOLDER"])]
+    folder_note = f", one of {', '.join(folder_perms)} for each folder they may read ({prefix}:* for all)" if folder_perms else ""
+    print(f"3. In Auth0, give users the permissions mcp:dropbox (to use it){folder_note}{write_note},")
     print("   or mint a token for a client, in the caddy-auth0 folder:")
-    extra = f" -p mcp:dropbox,{env['WRITE_PERMISSION']}" if env["WRITABLE_PATHS"] else ""
+    perms = ["mcp:dropbox"] + folder_perms + ([env["WRITE_PERMISSION"]] if env["WRITABLE_PATHS"] else [])
+    extra = f" -p {','.join(perms)}" if len(perms) > 1 else ""
     print(f"   ./mcp-token {host} <client name>{extra}\n")
     print(f"4. Point MCP clients at https://{host}/mcp")
 
