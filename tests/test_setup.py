@@ -369,6 +369,13 @@ def test_service_whose_first_pass_failed_says_so(system, tmp_path, monkeypatch, 
     assert "  | [DROPBOX-BACKUP ERROR]" in out and "is running, but its first pass failed" in out
 
 
+def test_service_wait_matches_what_main_py_logs():
+    """Setup tells a refusal from a failed pass by their wording, which has to stay in step with main.py's."""
+    with open(os.path.join(os.path.dirname(setup.__file__), "backup-docker", "main.py")) as f:
+        main = f.read()
+    assert "refused the saved settings" in main and "pass failed, trying again" in main
+
+
 @pytest.mark.parametrize("situation, message", [
     ("no systemd", "systemd isn't running"),
     ("running in Docker", "also running in Docker"),

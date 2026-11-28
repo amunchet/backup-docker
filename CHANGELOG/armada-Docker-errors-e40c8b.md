@@ -41,3 +41,6 @@ A full Dropbox, or uploads Dropbox refuses, now fail the backup pass. They end i
   - the older loop test raises a real network error.
 
   Each new check fails with its behavior removed.
+
+## 2026-11-28 11:57 CST
+Added a test that keeps setup's reading of the service log in step with `main.py`. Setup tells a refusal from a failed first pass by `main.py`'s wording, so rewording either message now fails this test instead of quietly turning off setup's detection.
