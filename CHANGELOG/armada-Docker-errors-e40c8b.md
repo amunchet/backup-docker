@@ -28,3 +28,16 @@ A full Dropbox, or uploads Dropbox refuses, now fail the backup pass. They end i
 - **Now:** it says the first pass failed and the service keeps trying.
 - **Refusals:** setup also counts a "refused the saved settings" line as "didn't start" even while systemd still says active. The next change logs that refusal just before exiting, so setup can read it before systemd notices.
 - **Testing and docs:** tests cover both, and each fails with its behavior removed. The README's description of step 4 matches.
+
+## 2026-11-28 11:55 CST
+`main.py` now logs why it exits, and logs any error Dropbox reports in one line. This fixes findings from the PR #4 review.
+- **Exit reasons:** "refused the saved settings" and "passes have failed for 60 minutes" used to go only to stderr, through `sys.exit`, so a `LOG_FILE` never said why it stopped. They're now logged like everything else, still with exit code 1. A real run with fake credentials showed the refusal once in the output and once in `LOG_FILE`.
+- **One line for Dropbox's errors:** a pass that fails with an error Dropbox reported (`DropboxException`) is logged in one line, like a network error. That covers a 5xx, a full Dropbox, and a rate limit on the token refresh, which the SDK doesn't retry. Only other errors, which may be bugs, get a traceback.
+- **Not changed:** a 401 whose content type isn't exactly `application/json` would still trip an assert in the SDK and wait out the hour. Dropbox's own 401s carry exactly `application/json`, as a request with a fake token showed, so only something between this machine and Dropbox could send one. The project's style is not to code for that.
+- **Tests:** these gaps from the review are now covered:
+  - a 5xx and a rate limit are logged without a traceback;
+  - the account check uses your own root;
+  - a restore pass that is refused, or keeps failing, stops the same way as a backup pass;
+  - the older loop test raises a real network error.
+
+  Each new check fails with its behavior removed.

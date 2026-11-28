@@ -12,7 +12,7 @@ import sys
 import time
 from pathlib import Path
 
-from dropbox.exceptions import AuthError, BadInputError, InternalServerError
+from dropbox.exceptions import AuthError, BadInputError, DropboxException
 from requests.exceptions import RequestException
 
 import backup
@@ -52,19 +52,21 @@ def main():
             sync(rooted_dbx, folder)
             failing_since = None
         except (AuthError, BadInputError) as e:
-            # Waiting can't fix these, so stop now.
-            sys.exit(f"Dropbox refused the saved settings: {e}\nRun ./setup.py check in the project folder to see why.")
+            # Waiting can't fix these, so stop now. Exits are logged, so LOG_FILE also says why it stopped.
+            logger.error(f"Dropbox refused the saved settings: {e}\nRun ./setup.py check in the project folder to see why.")
+            sys.exit(1)
         except Exception as e:
             if once:
                 raise
             if failing_since is None:
                 failing_since = time.monotonic()
             if time.monotonic() - failing_since >= GIVE_UP_AFTER:
-                sys.exit(f"{SYNC_DIRECTION} passes have failed for {GIVE_UP_AFTER // 60} minutes, the last with: {e}\n"
-                         "Exiting, so Docker or systemd starts it afresh.")
-            # An outage (network or DNS down, Dropbox erring) needs no traceback; anything else may be a bug.
+                logger.error(f"{SYNC_DIRECTION} passes have failed for {GIVE_UP_AFTER // 60} minutes, the last with: {e}\n"
+                             "Exiting, so Docker or systemd starts it afresh.")
+                sys.exit(1)
+            # Errors from the network or from Dropbox say what went wrong; anything else may be a bug.
             logger.error(f"{SYNC_DIRECTION} pass failed, trying again in {SLEEP_TIME}s: {e}",
-                         exc_info=not isinstance(e, (RequestException, InternalServerError)))
+                         exc_info=not isinstance(e, (RequestException, DropboxException)))
         if once:
             return
         time.sleep(SLEEP_TIME)
