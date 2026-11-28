@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Dropbox MCP server: read-only access to a Dropbox account, including shared
-folders, or to just one folder of it (DROPBOX_FOLDER), with writes allowed only
+folders, or to just some folders of it (DROPBOX_FOLDER), with writes allowed only
 under the paths listed in WRITABLE_PATHS.
 
 Runs behind caddy-auth0 (https://github.com/amunchet/caddy-auth0), which
@@ -32,8 +32,8 @@ load_dotenv()
 APP_KEY = os.getenv("APP_KEY")
 APP_SECRET = os.getenv("APP_SECRET")
 DROPBOX_REFRESH_TOKEN = os.getenv("DROPBOX_REFRESH_TOKEN")
-# The only folder clients can read, which is then their top level (''): a path, or ns:<id>/path
-# in a team folder or shared folder. Unset means all of Dropbox.
+# Comma-separated folders clients can read, each a path, or ns:<id>/path in a team folder or shared
+# folder. One folder is then their top level (''); with several, '' lists them by name. Unset means all of Dropbox.
 DROPBOX_FOLDER = os.getenv("DROPBOX_FOLDER", "").strip().rstrip("/")
 # Use the team's root namespace, so team folders appear at the top level.
 DROPBOX_TEAM_SPACE = os.getenv("DROPBOX_TEAM_SPACE", "").lower() in ("1", "true", "yes")
@@ -51,9 +51,45 @@ if not 0 < MAX_WRITE_BYTES <= 150 * 1024 * 1024:
 
 READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 
+
+def clean(path: str) -> str:
+    """Normalize a Dropbox path ('' for root, '/a/b', 'ns:1/a', 'id:x'), refusing '..'."""
+    path = (path or "").strip()
+    if path.startswith(("id:", "rev:")):
+        return path
+    prefix = ""
+    if path.startswith("ns:"):
+        prefix, _, path = path.partition("/")
+    if ".." in path.split("/"):
+        raise ToolError(f"'..' is not allowed in paths: {path}")
+    path = posixpath.normpath("/" + path.lstrip("/"))
+    return prefix + ("" if path == "/" else path)
+
+
+def folders() -> dict[str, str]:
+    """
+    DROPBOX_FOLDER's folders by where clients see them: one folder at '', several each at '/<its name>'.
+    Empty for all of Dropbox.
+    """
+    paths = [p for p in (clean(f) for f in DROPBOX_FOLDER.split(",")) if p]
+    if len(paths) < 2:
+        return {"": p for p in paths}
+    named = {"/" + p.rsplit("/", 1)[-1]: p for p in paths}
+    if len({n.lower() for n in named}) < len(paths):
+        raise ToolError(f"Server misconfigured: DROPBOX_FOLDER {DROPBOX_FOLDER} has two folders of the same name.")
+    return named
+
+
+def top(path: str) -> str | None:
+    """The key in folders() of the folder a client's path is in, or None if it's in none of them."""
+    return next((t for t in folders() if path.lower() == t.lower() or path.lower().startswith(t.lower() + "/")), None)
+
+
 mcp = MCPServer(
     "dropbox",
     instructions=(
+        f"Read files in some folders of the user's Dropbox: {', '.join(folders())}. Paths look like "
+        "'/Folder/file.txt', starting with one of those; '' lists them. " if len(folders()) > 1 else
         "Read files in one folder of the user's Dropbox. Paths look like '/Folder/file.txt'; '' is "
         "the top of the folder. " if DROPBOX_FOLDER else
         "Read files in the user's Dropbox, including shared folders. Paths look like "
@@ -77,48 +113,37 @@ def dbx(namespace: str = "") -> dropbox.Dropbox:
     return client
 
 
-def clean(path: str) -> str:
-    """Normalize a Dropbox path ('' for root, '/a/b', 'ns:1/a', 'id:x'), refusing '..'."""
-    path = (path or "").strip()
-    if path.startswith(("id:", "rev:")):
-        return path
-    prefix = ""
-    if path.startswith("ns:"):
-        prefix, _, path = path.partition("/")
-    if ".." in path.split("/"):
-        raise ToolError(f"'..' is not allowed in paths: {path}")
-    path = posixpath.normpath("/" + path.lstrip("/"))
-    return prefix + ("" if path == "/" else path)
-
-
 def locate(path: str):
     """
     (client, path within its root, prefix for the paths it returns) for a clean path. Every call
-    goes through here, and with DROPBOX_FOLDER set, every path is inside it. Calls only reach
-    inside the folder they're rooted at, so a shared or team folder outside it (ns:<id>/...)
+    goes through here, and with DROPBOX_FOLDER set, every path is inside one of its folders. Calls
+    only reach inside the folder they're rooted at, so a shared or team folder outside it (ns:<id>/...)
     is reached by rooting calls at that folder, and the paths that come back are relative to it.
     """
-    if DROPBOX_FOLDER:
-        if path and not path.startswith("/"):  # ns:, id: and rev: paths could lead anywhere
-            raise ToolError("Only paths inside this server's folder work, like '/Folder/file.txt'; '' is its top.")
-        path = DROPBOX_FOLDER + path
+    if folders():
+        t = top(path)  # None for ns:, id: and rev: paths, which could lead anywhere
+        if t is None:
+            raise ToolError(f"Only paths inside this server's folders ({', '.join(folders())}) work, like "
+                            f"'{next(iter(folders()))}/Folder/file.txt'." if len(folders()) > 1 else
+                            "Only paths inside this server's folder work, like '/Folder/file.txt'; '' is its top.")
+        path = folders()[t] + path[len(t):]
     if not path.startswith("ns:"):
-        return dbx(), path, ""
+        return dbx(), path, t if folders() else ""
     prefix, _, rest = path.partition("/")
-    return dbx(prefix[3:]), "/" + rest if rest else "", "" if DROPBOX_FOLDER else prefix
+    return dbx(prefix[3:]), "/" + rest if rest else "", t if folders() else prefix
 
 
 def writable_paths() -> list[str]:
     """
-    WRITABLE_PATHS as clients' paths. With DROPBOX_FOLDER set, they're inside it, given either from
-    it ('/Outbox') or in full ('ns:42/Outbox'), which then loses the folder's part.
+    WRITABLE_PATHS as clients' paths. With DROPBOX_FOLDER set, they're inside its folders, given either
+    as clients see them ('/Outbox' with one folder) or in full ('ns:42/Outbox'), which then loses the folder's part.
     """
     paths = [clean(p) for p in WRITABLE_PATHS]
-    if not DROPBOX_FOLDER:
+    if not folders():
         return paths
-    folder = DROPBOX_FOLDER.lower()
-    paths = [p[len(folder):] if (p.lower() + "/").startswith(folder + "/") else p for p in paths]
-    outside = [p for p in paths if p and not p.startswith("/")]
+    paths = [next((t + p[len(f):] for t, f in folders().items() if (p.lower() + "/").startswith(f.lower() + "/")), p)
+             for p in paths]
+    outside = [p for p in paths if top(p) is None]
     if outside:
         raise ToolError(f"Server misconfigured: WRITABLE_PATHS {', '.join(outside)} isn't inside DROPBOX_FOLDER {DROPBOX_FOLDER}.")
     return paths
@@ -134,8 +159,8 @@ def describe(entry, prefix: str = "", fallback_path: str | None = None) -> dict:
     """The parts of Dropbox metadata worth showing a model, with `prefix` from locate() on its path."""
     path = fallback_path or entry.id
     if entry.path_display:
-        # Clients' paths start at DROPBOX_FOLDER, so leave off the folders leading to it (one per '/' in it).
-        parts = entry.path_display.split("/")[1 + DROPBOX_FOLDER.count("/"):]
+        # Clients' paths start at their DROPBOX_FOLDER folder, so leave off the folders leading to it (one per '/' in it).
+        parts = entry.path_display.split("/")[1 + (folders()[prefix].count("/") if folders() else 0):]
         path = prefix + "".join("/" + part for part in parts)
     out = {"name": entry.name, "path": path, "id": entry.id}
     if isinstance(entry, FileMetadata):
@@ -177,7 +202,7 @@ def account_info(ctx: Context) -> dict:
     who = caller(ctx)
     return {
         "dropbox_account": {"name": account.name.display_name, "email": account.email},
-        "folder": DROPBOX_FOLDER or "/",
+        **({"folders": folders()} if len(folders()) > 1 else {"folder": folders().get("", "/")}),
         "team_space": DROPBOX_TEAM_SPACE,
         "caller": who,
         "writable_paths": writable_paths(),
@@ -192,6 +217,14 @@ def account_info(ctx: Context) -> dict:
 def list_folder(path: str = "", recursive: bool = False) -> dict:
     """List a folder's files and subfolders. Use recursive=True to include everything below it."""
     path = clean(path)
+    if len(folders()) > 1 and not path:  # the folders clients can read; recursively, everything in them
+        if not recursive:
+            return {"path": "", "truncated": False, "entries": [
+                {"name": t[1:], "path": t, "type": "folder", "writable": is_writable(t)} for t in folders()]}
+        listings = [list_folder(t, True) for t in folders()]
+        entries = [e for listing in listings for e in listing["entries"]]
+        return {"path": "", "entries": entries[:LIST_LIMIT],
+                "truncated": len(entries) > LIST_LIMIT or any(listing["truncated"] for listing in listings)}
     client, inner, prefix = locate(path)
     result = client.files_list_folder(inner, recursive=recursive, limit=min(LIST_LIMIT, 2000))
     entries = list(result.entries)
@@ -209,6 +242,8 @@ def list_folder(path: str = "", recursive: bool = False) -> dict:
 @dropbox_errors
 def search(query: str, path: str = "", max_results: int = 50) -> list[dict]:
     """Search file and folder names and contents, optionally only under `path`."""
+    if len(folders()) > 1 and not clean(path):
+        return [found for t in folders() for found in search(query, t, max_results)][:max_results]
     client, inner, prefix = locate(clean(path))
     options = SearchOptions(path=inner or None, max_results=max(1, min(max_results, 1000)))
     result = client.files_search_v2(query, options=options)
@@ -314,8 +349,8 @@ def list_shared_folders() -> list[dict]:
     return sorted(out, key=lambda f: f["name"].lower())
 
 
-# Limited to one folder, the names of all the others stay hidden too.
-if DROPBOX_FOLDER:
+# Limited to some folders, the names of all the others stay hidden too.
+if folders():
     mcp.remove_tool("list_shared_folders")
 
 

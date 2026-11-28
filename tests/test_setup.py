@@ -177,6 +177,21 @@ def test_mcp_setup_can_limit_clients_to_one_folder(dropbox, tmp_path, monkeypatc
     assert "Writable folder" not in out  # ns:42/Sub exists
 
 
+def test_mcp_setup_can_limit_clients_to_several_folders(dropbox, tmp_path, monkeypatch, capsys):
+    """Writable folders are then given by the name of the folder they're in, and each folder is checked."""
+    left = answer(monkeypatch, "key", "secret", "ns:42/Sub/, /Missing", "/Outbox", "/sub", "", "good-code",
+                  "ns:42/Sub,ns:42", "")
+
+    setup.setup_mcp()
+
+    assert left == []
+    env = setup.read_env(tmp_path / "dropbox-mcp" / ".env")
+    assert (env["DROPBOX_FOLDER"], env["WRITABLE_PATHS"]) == ("ns:42/Sub,ns:42", "/sub")
+    out = capsys.readouterr().out
+    assert "/Outbox isn't inside ns:42/Sub,/Missing." in out
+    assert "Found ns:42/Sub in Dropbox." in out and "/Missing doesn't work: path/not_found/" in out
+
+
 def test_mcp_setup_takes_writable_folders_in_full_and_refuses_ones_outside_its_folder(dropbox, tmp_path, monkeypatch,
                                                                                      capsys):
     env_file = tmp_path / "dropbox-mcp" / ".env"
@@ -198,6 +213,10 @@ def test_mcp_setup_takes_writable_folders_in_full_and_refuses_ones_outside_its_f
     ("ns:42", "/Sub", "ns:42/Sub"), ("ns:42", "/", "ns:42"), ("ns:42", "ns:42/Sub", "ns:42/Sub"),
     ("ns:42", "ns:7/x", None), ("ns:42", "ns:420/x", None),
     ("/Projects", "/Outbox", "/Projects/Outbox"), ("/Projects", "/projects/Outbox", "/projects/Outbox"),
+    ("/Work/Projects,ns:42/Drawings", "/drawings/Outbox", "ns:42/Drawings/Outbox"),
+    ("/Work/Projects,ns:42/Drawings", "/Projects", "/Work/Projects"),
+    ("/Work/Projects,ns:42/Drawings", "ns:42/Drawings/Outbox", "ns:42/Drawings/Outbox"),
+    ("/Work/Projects,ns:42/Drawings", "/Outbox", None), ("/Work/Projects,ns:42/Drawings", "ns:42/Other", None),
 ])
 def test_in_folder_reads_writable_folders_from_the_mcp_folder_or_in_full(folder, path, full):
     assert setup.in_folder(folder, path) == full

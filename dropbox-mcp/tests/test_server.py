@@ -205,6 +205,76 @@ def test_with_one_folder_other_folders_are_not_listed(monkeypatch):
         importlib.reload(server)
 
 
+def test_with_several_folders_each_is_at_the_top_by_its_name(dbx, monkeypatch):
+    monkeypatch.setattr(server, "DROPBOX_FOLDER", "/Work/Projects, ns:42/Drawings/")
+    monkeypatch.setattr(server, "WRITABLE_PATHS", ["ns:42/Drawings/Outbox"])
+    drawings = dbx.at["42"]
+
+    assert server.list_folder("")["entries"] == [
+        {"name": "Projects", "path": "/Projects", "type": "folder", "writable": False},
+        {"name": "Drawings", "path": "/Drawings", "type": "folder", "writable": False}]
+
+    drawings.files_list_folder.return_value = ListFolderResult(
+        entries=[file_md("/Drawings/Outbox/a.txt")], cursor="c", has_more=False)
+    [a] = server.list_folder("/drawings/Outbox")["entries"]
+    drawings.files_list_folder.assert_called_once_with("/Drawings/Outbox", recursive=False, limit=2000)
+    assert (a["path"], a["writable"]) == ("/Drawings/Outbox/a.txt", True)
+
+    dbx.files_download.return_value = (file_md("/Work/Projects/plan.txt"), SimpleNamespace(content=b"hi"))
+    assert server.read_file("/Projects/plan.txt") == "hi"
+    dbx.files_download.assert_called_once_with("/Work/Projects/plan.txt")
+
+    dbx.files_list_folder.return_value = ListFolderResult(
+        entries=[file_md("/Work/Projects/plan.txt")], cursor="c", has_more=False)
+    assert [e["path"] for e in server.list_folder("", recursive=True)["entries"]] == [
+        "/Projects/plan.txt", "/Drawings/Outbox/a.txt"]
+
+    for client, path in ((dbx, "/Work/Projects/plan.txt"), (drawings, "/Drawings/plan.pdf")):
+        client.files_search_v2.return_value = SimpleNamespace(
+            matches=[SimpleNamespace(metadata=SimpleNamespace(get_metadata=lambda path=path: file_md(path)))])
+    assert [found["path"] for found in server.search("plan")] == ["/Projects/plan.txt", "/Drawings/plan.pdf"]
+
+    drawings.files_upload.return_value = file_md("/Drawings/Outbox/b.txt")
+    assert server.write_file("/Drawings/Outbox/b.txt", "hi", ctx("dropbox:write"))["path"] == "/Drawings/Outbox/b.txt"
+    assert drawings.files_upload.call_args.args == (b"hi", "/Drawings/Outbox/b.txt")
+    info = server.account_info(ctx())
+    assert info["folders"] == {"/Projects": "/Work/Projects", "/Drawings": "ns:42/Drawings"}
+    assert info["writable_paths"] == ["/Drawings/Outbox"]
+
+
+@pytest.mark.parametrize("path", ["", "/Work/Projects/plan.txt", "/Other", "ns:42/Drawings/a.txt", "id:abc"])
+def test_with_several_folders_nothing_outside_them_can_be_reached(dbx, monkeypatch, path):
+    monkeypatch.setattr(server, "DROPBOX_FOLDER", "/Work/Projects,ns:42/Drawings")
+    for tool in (server.get_metadata, server.read_file):
+        with pytest.raises(ToolError, match=r"inside this server's folders \(/Projects, /Drawings\)"):
+            tool(path)
+    if path:
+        with pytest.raises(ToolError):
+            server.list_folder(path)
+    assert not dbx.mock_calls and not dbx.at["42"].mock_calls
+
+
+def test_with_several_folders_names_and_writable_paths_must_fit(dbx, monkeypatch):
+    monkeypatch.setattr(server, "DROPBOX_FOLDER", "/Work/Projects,ns:42/Drawings")
+    monkeypatch.setattr(server, "WRITABLE_PATHS", ["/Outbox"])  # in neither folder
+    with pytest.raises(ToolError, match="/Outbox isn't inside DROPBOX_FOLDER"):
+        server.account_info(ctx())
+    monkeypatch.setattr(server, "DROPBOX_FOLDER", "/Work/Projects,/Old/projects")
+    with pytest.raises(ToolError, match="two folders of the same name"):
+        server.folders()
+
+
+def test_with_several_folders_other_folders_are_not_listed(monkeypatch):
+    monkeypatch.setenv("DROPBOX_FOLDER", "/Projects,ns:42/Drawings")
+    try:
+        importlib.reload(server)
+        assert "list_shared_folders" not in {t.name for t in asyncio.run(server.mcp.list_tools())}
+        assert "/Projects, /Drawings" in server.mcp.instructions
+    finally:
+        monkeypatch.delenv("DROPBOX_FOLDER")
+        importlib.reload(server)
+
+
 def test_read_file_text_image_and_binary(dbx):
     dbx.files_download.return_value = (file_md("/a.txt"), SimpleNamespace(content="héllo".encode()))
     assert server.read_file("/a.txt") == "héllo"
