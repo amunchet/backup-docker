@@ -1,8 +1,10 @@
 import hashlib
+from contextlib import nullcontext
 from unittest.mock import MagicMock
 
 import pytest
-from dropbox.files import WriteMode
+from dropbox.exceptions import ApiError, AuthError
+from dropbox.files import UploadError, UploadWriteFailed, WriteError, WriteMode
 
 import backup
 from backup import calculate_md5, read_checksums, write_checksums
@@ -67,6 +69,37 @@ def test_failed_upload_is_retried_next_pass(watch):
     backup.monitor_and_upload(dbx, "/dropbox_folder")
     assert dbx.files_upload.call_count == 2
     assert set(read_checksums(watch / "checksums.txt")) == {"file"}
+
+
+@pytest.mark.parametrize("reason, fails_the_pass", [
+    (WriteError.insufficient_space, True),  # Dropbox is full: a restart shows it
+    (WriteError.disallowed_name, False),    # e.g. desktop.ini, which a restart wouldn't fix
+])
+def test_a_full_dropbox_fails_the_pass_but_one_refused_file_does_not(watch, reason, fails_the_pass):
+    (watch / "refused").write_text("x")
+    (watch / "fine").write_text("y")
+    dbx = MagicMock()
+
+    def files_upload(data, path, mode):
+        if path.endswith("/refused"):  # how Dropbox says it won't save an uploaded file
+            raise ApiError("req", UploadError.path(UploadWriteFailed(reason=reason, upload_session_id="s1")), None, None)
+    dbx.files_upload.side_effect = files_upload
+
+    with pytest.raises(ApiError) if fails_the_pass else nullcontext():
+        backup.monitor_and_upload(dbx, "/dropbox_folder")
+    assert uploaded_paths(dbx) == ["/dropbox_folder/fine", "/dropbox_folder/refused"]  # every file is tried
+    assert set(read_checksums(watch / "checksums.txt")) == {"fine"}  # the refused one is tried again next pass
+
+
+def test_refused_credentials_stop_the_pass_at_once(watch):
+    """No other file would upload either, so the error goes to main.py, which stops with a hint."""
+    for name in ("a", "b"):
+        (watch / name).write_text(name)
+    dbx = MagicMock()
+    dbx.files_upload.side_effect = AuthError("req", "missing_scope")
+    with pytest.raises(AuthError):
+        backup.monitor_and_upload(dbx, "/dropbox_folder")
+    assert dbx.files_upload.call_count == 1
 
 
 @pytest.mark.parametrize("data, appends", [

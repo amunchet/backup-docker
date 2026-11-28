@@ -56,6 +56,8 @@ backup-docker runs in the background and makes a pass every few minutes:
 
 Neither direction ever deletes anything. Dropbox also keeps old versions, which [time travel](#time-travel) can bring back.
 
+Outages don't stop it. While Dropbox can't be reached, e.g. the network or DNS is down, each pass logs one line saying why, and the next pass tries again. Only if passes keep failing for an hour does it exit, so Docker or systemd restarts it. Settings that Dropbox refuses stop it straight away.
+
 You can run it with Docker ([A1](#a1-run-setup), then [A2](#a2-start-it-with-docker)), or as a systemd service ([A3](#a3-or-run-it-as-a-systemd-service)). Pick one for each folder, never both, so the folder isn't synced twice at once.
 
 ### A1. Run setup
@@ -117,7 +119,7 @@ It works through these steps, and stops with an explanation if something is wron
 | 1. Python | Makes `backup-docker/venv`, a private Python environment for the service. |
 | 2. Settings | If `backup-docker/.env` works, shows it and asks whether to keep it. Otherwise it asks the [setup questions](#a1-run-setup). Then it checks that you can read and write the folder. |
 | 3. Packages | Installs the service's Python packages into the venv. |
-| 4. Service | Writes `/etc/systemd/system/dropbox-backup.service`, enables and starts it, and waits until it has connected to Dropbox. |
+| 4. Service | Writes `/etc/systemd/system/dropbox-backup.service`, enables and starts it, and waits for its first log line, which says whether it reached Dropbox. If its first pass failed, e.g. because the network isn't up yet, it says so; the service keeps trying. |
 
 It ends like this:
 
@@ -458,7 +460,8 @@ To have each LibreChat user connect as themselves instead, see "Connecting Libre
 | A shared or team folder's path gives *path/not_found* | If it isn't in your own folder, use its `ns:` path from `./setup.py shared`. |
 | Restored files belong to root | Docker runs as root. Use `chown`, or [run it as a systemd service](#a3-or-run-it-as-a-systemd-service), which runs as you. |
 | Changes to `post-download-hook.sh` have no effect | Rebuild: `docker compose up -d --build`. |
-| The logs say *Failed to upload ... insufficient_space* | Your Dropbox is full. Failed files are retried every pass. |
+| The logs say *Failed to upload ... insufficient_space* | Your Dropbox is full. Files that didn't fit are retried every pass. Until they fit, those passes count as failed, so after an hour it exits and is restarted. |
+| The logs say *pass failed, trying again* with *Failed to resolve 'api.dropboxapi.com'* or *Network is unreachable* | This machine can't reach Dropbox, e.g. its network or DNS is down. It keeps trying and catches up once Dropbox can be reached. If that takes over an hour, it exits with *passes have failed for 60 minutes* and is restarted. |
 | `docker compose up` for dropbox-mcp says *network caddy-auth0 ... could not be found* | Start caddy-auth0 first. |
 | `write_file` says *is read-only* | Add the folder to the writable folders with `./setup.py mcp`, then `docker compose up -d` in `dropbox-mcp`. Check whether you listed its `/path` or `ns:` form. |
 | `write_file` says *Writing needs the 'dropbox:write' permission* | Grant `dropbox:write` in Auth0, or mint a token with `-p mcp:dropbox,dropbox:write`. |

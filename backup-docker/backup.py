@@ -10,6 +10,7 @@ import hashlib
 import os
 from pathlib import Path
 
+from dropbox.exceptions import AuthError
 from dropbox.files import CommitInfo, UploadSessionCursor, WriteMode
 
 from common import WATCH_FOLDER, is_ignored, load_ignore_patterns, logger
@@ -90,6 +91,7 @@ def monitor_and_upload(dbx, folder: str) -> None:
     new_checksums = {}
     ignore_patterns = load_ignore_patterns(root)
     uploaded = failed = 0
+    full = None  # the last upload Dropbox refused for lack of space
 
     for path in root.rglob("*"):
         if not path.is_file():
@@ -107,13 +109,20 @@ def monitor_and_upload(dbx, folder: str) -> None:
         try:
             logger.info(f"Uploading changed file: {relpath}")
             upload(dbx, path, f"{folder}/{relpath}")
+        except AuthError:
+            raise  # Dropbox refused the credentials, so no other file would upload either, and main.py stops
         except Exception as e:
             # Leaving its checksum out means the file is tried again next pass.
             logger.error(f"Failed to upload {relpath}: {e}")
             failed += 1
+            if "insufficient_space" in str(e):
+                full = e
             continue
         new_checksums[relpath] = file_md5
         uploaded += 1
 
     write_checksums(checksums_file, new_checksums)
     logger.info(f"Backup pass done: {uploaded} uploaded, {failed} failed, {len(new_checksums) - uploaded} unchanged.")
+    if full:
+        # Smaller files may still have fitted, but failing the pass means a full Dropbox ends in a restart.
+        raise full
