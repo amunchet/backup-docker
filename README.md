@@ -382,7 +382,7 @@ The server publishes no ports, so Caddy is the only way in. That's also why it r
 
 Callers need the `mcp:dropbox` permission to use the server at all. To write, they also need `dropbox:write` (`WRITE_PERMISSION`).
 
-With `DROPBOX_FOLDER` set, each folder also needs its own permission, `dropbox:folder:<folder name>` (`FOLDER_PERMISSION`), or `dropbox:folder:*` for all of them. The name is the folder's own name, the last part of its path: `dropbox:folder:Projects` for `/Work/Projects`, and `dropbox:folder:Team_Docs` for `ns:<id>/Team Docs`, with spaces written as `_` and case ignored. A caller without one sees no folders at all, so give every token the folders it needs. Folders a caller wasn't given don't show up anywhere for them, and they can't be read or written. Setup prints the permissions for your folders.
+With `DROPBOX_FOLDER` set, each folder also needs its own permission, `dropbox:folder:<folder name>` (`FOLDER_PERMISSION`), or `dropbox:folder:*` for all of them. The name is the folder's own name, the last part of its path: `dropbox:folder:Projects` for `/Work/Projects`, and `dropbox:folder:Team_Docs` for `ns:<id>/Team Docs`, with spaces written as `_` and case ignored. Its path works too: `dropbox:folder:/Projects` (as clients see it) or `dropbox:folder:/Work/Projects` (as in `DROPBOX_FOLDER`), but not a parent folder like `dropbox:folder:/Work`. A caller without one sees no folders at all, so give every token the folders it needs. Folders a caller wasn't given don't show up anywhere for them, and they can't be read or written. Setup prints the permissions for your folders.
 
 Either:
 

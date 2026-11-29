@@ -523,3 +523,20 @@ def test_empty_write_permission_still_requires_the_default(monkeypatch):
     monkeypatch.setenv("WRITE_PERMISSION", "")
     importlib.reload(server)
     assert server.WRITE_PERMISSION == "dropbox:write"
+
+
+@pytest.mark.parametrize("perm", [
+    "dropbox:folder:artcamsupport", "dropbox:folder:/artcamsupport",
+    "dropbox:folder:/Apps/altamont-backup/artcamsupport", "dropbox:folder:/apps/altamont-backup/ArtCAMsupport/",
+])
+def test_folder_permissions_may_name_a_folder_by_its_path(dbx, monkeypatch, perm):
+    monkeypatch.setattr(server, "DROPBOX_FOLDER", "/cad-CAM,/Apps/altamont-backup/artcamsupport")
+    me = ctx("mcp:dropbox", perm)
+    assert server.granted(me) == {"/artcamsupport": "/Apps/altamont-backup/artcamsupport"}
+
+
+@pytest.mark.parametrize("perm", ["dropbox:folder:/Apps", "dropbox:folder:/Apps/altamont-backup",
+                                  "dropbox:folder:support", "dropbox:folder:/cad"])
+def test_folder_permissions_naming_part_of_a_path_grant_nothing(dbx, monkeypatch, perm):
+    monkeypatch.setattr(server, "DROPBOX_FOLDER", "/cad-CAM,/Apps/altamont-backup/artcamsupport")
+    assert server.granted(ctx(perm)) == {}
