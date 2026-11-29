@@ -91,14 +91,21 @@ def top(path: str, within: dict[str, str] | None = None) -> str | None:
 
 def granted(ctx: Context | None) -> dict[str, str]:
     """
-    The folders() the caller may use: those its FOLDER_PERMISSION permissions name (by the folder's own
-    name, case-insensitive, spaces as '_'), or all of them with <FOLDER_PERMISSION>:*. None without any.
+    The folders() the caller may use: those its FOLDER_PERMISSION permissions name, or all of them with
+    <FOLDER_PERMISSION>:*. None without any. A permission names a folder by its own name ('Projects'),
+    by its path in DROPBOX_FOLDER ('/Work/Projects'), or with a leading '/' ('/Projects'), case-insensitive,
+    spaces as '_'.
     """
-    perms = {p.lower() for p in caller(ctx)["permissions"]} if ctx else set()
-    if f"{FOLDER_PERMISSION}:*".lower() in perms:
+    def key(name: str) -> str:
+        return name.strip().rstrip("/").lower().replace(" ", "_")
+
+    prefix = FOLDER_PERMISSION.lower() + ":"
+    perms = {p.strip().lower() for p in caller(ctx)["permissions"]} if ctx else set()
+    named = {key(p[len(prefix):]) for p in perms if p.startswith(prefix)}
+    if "*" in named:
         return folders()
     return {t: f for t, f in folders().items()
-            if f"{FOLDER_PERMISSION}:{f.rsplit('/', 1)[-1]}".lower().replace(" ", "_") in perms}
+            if named & {key(f.rsplit("/", 1)[-1]), key("/" + f.rsplit("/", 1)[-1]), key(f)}}
 
 
 mcp = MCPServer(
