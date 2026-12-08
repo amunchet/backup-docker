@@ -4,10 +4,12 @@ the same place under the Dropbox folder.
 
 - Remembers each file's MD5 in WATCH_FOLDER/checksums.txt and uploads only changes
 - Skips anything matching a pattern in WATCH_FOLDER/ignore.txt (e.g. "*.tmp", "cache/*")
+- Waits until a file has stopped changing for SETTLE_TIME seconds, so a dump still being written isn't uploaded
 - Never deletes anything in Dropbox
 """
 import hashlib
 import os
+import time
 from pathlib import Path
 
 from dropbox.exceptions import AuthError
@@ -15,22 +17,36 @@ from dropbox.files import CommitInfo, UploadSessionCursor, WriteMode
 
 from common import WATCH_FOLDER, is_ignored, load_ignore_patterns, logger
 
-CHUNK_SIZE = 4 * 1024 * 1024  # files bigger than this are uploaded in pieces
+CHUNK_SIZE = 4 * 1024 * 1024  # the most one request carries; bigger files go up in pieces
+SETTLE_TIME = int(os.getenv("SETTLE_TIME") or 60)  # 0 uploads files even while they're being written
 
 
-def upload(dbx, file_path: Path, dropbox_path: str) -> None:
-    """Upload a file, replacing what's in Dropbox. Dropbox creates any missing folders."""
-    size = file_path.stat().st_size
+def upload(dbx, file_path: Path, dropbox_path: str) -> str:
+    """
+    Upload a file, replacing what's in Dropbox, and return the MD5 of exactly what was sent.
+    Dropbox creates any missing folders. No request carries more than CHUNK_SIZE, however much
+    the file grows meanwhile: Dropbox refuses one over 150 MiB with payload_too_large.
+    """
+    md5 = hashlib.md5()
+    cursor = None
     with open(file_path, "rb") as f:
-        if size <= CHUNK_SIZE:
-            dbx.files_upload(f.read(), dropbox_path, mode=WriteMode.overwrite)
-            return
-        session = dbx.files_upload_session_start(f.read(CHUNK_SIZE))
-        cursor = UploadSessionCursor(session_id=session.session_id, offset=f.tell())
-        while size - f.tell() > CHUNK_SIZE:
-            dbx.files_upload_session_append_v2(f.read(CHUNK_SIZE), cursor)
-            cursor.offset = f.tell()
-        dbx.files_upload_session_finish(f.read(), cursor, CommitInfo(path=dropbox_path, mode=WriteMode.overwrite))
+        chunk = f.read(CHUNK_SIZE)
+        while True:  # each chunk goes up once the next is read, so the last one can finish the upload
+            md5.update(chunk)
+            following = f.read(CHUNK_SIZE)
+            if not following:
+                break
+            if cursor:
+                dbx.files_upload_session_append_v2(chunk, cursor)
+            else:
+                cursor = UploadSessionCursor(session_id=dbx.files_upload_session_start(chunk).session_id, offset=0)
+            cursor.offset += len(chunk)
+            chunk = following
+    if cursor:
+        dbx.files_upload_session_finish(chunk, cursor, CommitInfo(path=dropbox_path, mode=WriteMode.overwrite))
+    else:
+        dbx.files_upload(chunk, dropbox_path, mode=WriteMode.overwrite)
+    return md5.hexdigest()
 
 
 def calculate_md5(file_path: Path) -> str:
@@ -101,14 +117,25 @@ def monitor_and_upload(dbx, folder: str) -> None:
             logger.debug(f"Ignored by pattern: {relpath}")
             continue
 
+        before = path.stat()
         file_md5 = calculate_md5(path)
         if old_checksums.get(relpath) == file_md5:
             new_checksums[relpath] = file_md5
             continue
 
+        # A file that changed while it was hashed, or lately, may still be being written, e.g. a
+        # database dump. abs() keeps a file stamped in the future, e.g. from an archive, from waiting forever.
+        after = path.stat()
+        if SETTLE_TIME and ((after.st_size, after.st_mtime_ns) != (before.st_size, before.st_mtime_ns)
+                            or abs(time.time() - after.st_mtime) < SETTLE_TIME):
+            # Leaving its checksum out means the file is tried again next pass.
+            logger.info(f"Not uploading {relpath} yet: it changed in the last {SETTLE_TIME}s, so it may still be "
+                        "being written. Trying again next pass.")
+            continue
+
         try:
             logger.info(f"Uploading changed file: {relpath}")
-            upload(dbx, path, f"{folder}/{relpath}")
+            sent_md5 = upload(dbx, path, f"{folder}/{relpath}")
         except AuthError:
             raise  # Dropbox refused the credentials, so no other file would upload either, and main.py stops
         except Exception as e:
@@ -118,7 +145,10 @@ def monitor_and_upload(dbx, folder: str) -> None:
             if "insufficient_space" in str(e):
                 full = e
             continue
-        new_checksums[relpath] = file_md5
+        if sent_md5 != file_md5:
+            logger.info(f"{relpath} changed during its upload. The next pass uploads it again if it differs from what was sent.")
+        # The checksum of what Dropbox got, not of what was hashed: a copy caught mid-change goes up again.
+        new_checksums[relpath] = sent_md5
         uploaded += 1
 
     write_checksums(checksums_file, new_checksums)
