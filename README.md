@@ -195,7 +195,8 @@ Run the Docker commands in `backup-docker/`. The service commands work anywhere,
 
 ### How backups work
 
-- **Only changes are uploaded.** Each file's checksum is saved in `checksums.txt` in your folder. Each pass uploads only files whose checksum changed, replacing the copy in Dropbox. Files over 4 MB go up in pieces, so large files work too.
+- **Only changes are uploaded.** Each file's checksum is saved in `checksums.txt` in your folder. Each pass uploads only files whose checksum changed, replacing the copy in Dropbox. Files over 4 MB go up in pieces of 4 MB, so large files work too, even one that grows while it uploads. The checksum saved is of exactly what was uploaded, so a file that changed during its upload goes up again next pass.
+- **Files still being written wait.** A changed file isn't uploaded until it has been left alone for `SETTLE_TIME` seconds (60 by default), so a database dump goes up once it's complete, not half-written. Until then each pass logs *Not uploading … yet* and tries again on the next one. A file written to all the time, e.g. a live log, never settles: set `SETTLE_TIME=0` to upload whatever is there on each pass, as before.
 - **Nothing is deleted from Dropbox.** A file you delete here stays in Dropbox.
 - **Failed uploads are retried** on the next pass, e.g. after a network outage.
 - **Skipping files.** Put glob patterns in `ignore.txt` in your folder, one per line. Lines starting with `#` are comments.
@@ -315,7 +316,8 @@ Only one copy runs at a time for each folder. A second copy, e.g. a cron pass wh
 | `WATCH_FOLDER` | The folder on this machine. Docker mounts it at `/backup`; the systemd service uses it directly. | required |
 | `DROPBOX_FOLDER` | The Dropbox folder: `/path`, `ns:<id>` or `ns:<id>/path` for a team folder or a shared folder outside your own ([details](#restoring-a-shared-folder)), or `/` for all of Dropbox | required |
 | `SLEEP_TIME` | Seconds between passes | `60` |
-| `DEBUG_LEVEL` | `DEBUG` logs every skipped and unchanged file | `INFO` |
+| `SETTLE_TIME` | Seconds a changed file must be left alone before it's uploaded, so files still being written wait. `0` uploads them anyway. | `60` |
+| `DEBUG_LEVEL` | `INFO` logs each upload, each file left to settle, and the summary of each pass (*Backup pass done*). `DEBUG` adds every skipped file. `WARNING` or `ERROR` logs only problems. | `INFO` |
 | `LOG_FILE` | Also write the log to this file, which rotates at 10 MB. In Docker the path is inside the container. | none |
 
 ## Part B: Dropbox for MCP clients

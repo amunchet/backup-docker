@@ -1,6 +1,10 @@
 import hashlib
+import io
+import os
+import time
 from contextlib import nullcontext
-from unittest.mock import MagicMock
+from itertools import accumulate
+from unittest.mock import DEFAULT, MagicMock
 
 import pytest
 from dropbox.exceptions import ApiError, AuthError
@@ -13,6 +17,7 @@ from backup import calculate_md5, read_checksums, write_checksums
 @pytest.fixture
 def watch(tmp_path, monkeypatch):
     monkeypatch.setattr(backup, "WATCH_FOLDER", str(tmp_path))
+    monkeypatch.setattr(backup, "SETTLE_TIME", 0)  # a test's files are brand new; tests of the wait set it
     return tmp_path
 
 
@@ -122,3 +127,127 @@ def test_large_files_upload_in_chunks(tmp_path, monkeypatch, data, appends):
     dbx.files_upload_session_start.assert_called_once_with(b"0123")
     last = 4 + 4 * len(appends)
     assert calls == appends + [(data[last:], last, "/x/big")]
+
+
+def test_a_file_growing_during_its_upload_never_sends_more_than_a_chunk(tmp_path, monkeypatch):
+    """
+    The final request used to carry everything a dump still being written gained since its upload
+    began, and Dropbox refuses one over 150 MiB: payload_too_large.
+    """
+    monkeypatch.setattr(backup, "CHUNK_SIZE", 4)
+    dump = tmp_path / "dump.sql"
+    dump.write_bytes(b"0123456789")
+    dbx = MagicMock()
+    dbx.files_upload_session_start.return_value.session_id = "s1"
+    sent = []  # each append's and the finish's bytes, and the offset each says they start at
+
+    def append(chunk, cursor):
+        if not sent:  # meanwhile the dump goes on, by far more than the upload had left
+            with open(dump, "ab") as f:
+                f.write(b"abcdefghijklmnopqrstuvwxyz")
+        sent.append((chunk, cursor.offset))
+    dbx.files_upload_session_append_v2.side_effect = append
+    dbx.files_upload_session_finish.side_effect = lambda chunk, cursor, commit: sent.append((chunk, cursor.offset))
+
+    sent_md5 = backup.upload(dbx, dump, "/x/dump.sql")
+
+    chunks = [dbx.files_upload_session_start.call_args.args[0]] + [chunk for chunk, _ in sent]
+    assert max(map(len, chunks)) <= 4
+    assert b"".join(chunks) == dump.read_bytes()  # all of it, in order
+    assert [offset for _, offset in sent] == list(accumulate(map(len, chunks[:-1])))
+    assert sent_md5 == hashlib.md5(dump.read_bytes()).hexdigest()
+
+
+def test_the_saved_checksum_is_of_what_dropbox_got(watch, monkeypatch, caplog):
+    """
+    A dump rewritten while it uploads leaves Dropbox a mixed copy. If the saved checksum were of the
+    file as hashed, a rewrite that ends up the same would match it, and the mixed copy would stay.
+    """
+    chunk_size = io.DEFAULT_BUFFER_SIZE  # bigger reads than Python's buffer, as in real use, see the rewrite
+    monkeypatch.setattr(backup, "CHUNK_SIZE", chunk_size)
+    first, second = b"1" * chunk_size * 3, b"2" * chunk_size * 3
+    dump = watch / "dump.sql"
+    dump.write_bytes(first)
+    dbx = MagicMock()
+    dbx.files_upload_session_start.return_value.session_id = "s1"
+    sent = []
+    rewrites = [second]
+
+    def start(chunk):
+        sent.append(chunk)
+        if rewrites:  # the next dump starts, writing over this one
+            dump.write_bytes(rewrites.pop())
+        return DEFAULT
+    dbx.files_upload_session_start.side_effect = start
+    dbx.files_upload_session_append_v2.side_effect = lambda chunk, cursor: sent.append(chunk)
+    dbx.files_upload_session_finish.side_effect = lambda chunk, cursor, commit: sent.append(chunk)
+
+    backup.monitor_and_upload(dbx, "/dropbox_folder")
+    assert b"".join(sent) not in (first, second)  # a mix of both
+    assert read_checksums(watch / "checksums.txt") == {"dump.sql": hashlib.md5(b"".join(sent)).hexdigest()}
+    assert "dump.sql changed during its upload" in caplog.text
+
+    dump.write_bytes(first)  # the new dump turns out the same as the last
+    sent.clear()
+    backup.monitor_and_upload(dbx, "/dropbox_folder")
+    assert b"".join(sent) == first  # so it goes up again, whole
+    assert read_checksums(watch / "checksums.txt") == {"dump.sql": hashlib.md5(first).hexdigest()}
+
+
+def test_a_file_still_being_written_goes_up_on_a_later_pass(watch, monkeypatch, caplog):
+    monkeypatch.setattr(backup, "SETTLE_TIME", 60)
+    settled = time.time() - 61
+    (watch / "old.txt").write_text("settled")
+    os.utime(watch / "old.txt", (settled, settled))
+    (watch / "dump.sql").write_text("half")
+    dbx = MagicMock()
+
+    backup.monitor_and_upload(dbx, "/dropbox_folder")
+    assert uploaded_paths(dbx) == ["/dropbox_folder/old.txt"]
+    assert set(read_checksums(watch / "checksums.txt")) == {"old.txt"}
+    assert [r.levelname for r in caplog.records if r.message.startswith("Not uploading dump.sql yet")] == ["INFO"]
+
+    (watch / "dump.sql").write_text("whole")
+    os.utime(watch / "dump.sql", (settled, settled))
+    dbx.reset_mock()
+    backup.monitor_and_upload(dbx, "/dropbox_folder")
+    assert uploaded_paths(dbx) == ["/dropbox_folder/dump.sql"]
+    assert set(read_checksums(watch / "checksums.txt")) == {"old.txt", "dump.sql"}
+
+
+@pytest.mark.parametrize("settle_time, age, waits", [
+    (60, 0, True),         # just written
+    (60, 61, False),       # left alone long enough
+    (60, -30, True),       # a little in the future: the writer's clock is ahead of this one's
+    (60, -86400, False),   # far in the future, e.g. from an archive, which must not wait forever
+    (0, 0, False),         # SETTLE_TIME=0 turns the wait off
+])
+def test_settle_time(watch, monkeypatch, settle_time, age, waits):
+    monkeypatch.setattr(backup, "SETTLE_TIME", settle_time)
+    (watch / "f").write_text("x")
+    os.utime(watch / "f", (time.time() - age, time.time() - age))
+    dbx = MagicMock()
+    backup.monitor_and_upload(dbx, "/dropbox_folder")
+    assert dbx.files_upload.called is not waits
+
+
+def test_a_file_that_changes_while_it_is_hashed_waits_however_old_its_timestamp(watch, monkeypatch):
+    """E.g. on a network share whose clock is behind, a file being written can look long untouched."""
+    monkeypatch.setattr(backup, "SETTLE_TIME", 60)
+    dump = watch / "dump.sql"
+    dump.write_text("half")
+    old = time.time() - 3600
+    os.utime(dump, (old, old))
+    hash_file = backup.calculate_md5
+
+    def hashed_while_written(path):
+        file_md5 = hash_file(path)
+        with open(path, "a") as f:
+            f.write(", and more")
+        os.utime(path, (old, old))
+        return file_md5
+    monkeypatch.setattr(backup, "calculate_md5", hashed_while_written)
+    dbx = MagicMock()
+
+    backup.monitor_and_upload(dbx, "/dropbox_folder")
+    dbx.files_upload.assert_not_called()
